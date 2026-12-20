@@ -24,6 +24,9 @@ canvas{display:block;touch-action:none}
 #brand:hover{border-color:var(--line)}
 #hint{position:fixed;right:12px;bottom:calc(56px + env(safe-area-inset-bottom,0px));
   color:var(--dim);font-size:11px;text-align:right;z-index:4;pointer-events:none;line-height:1.7}
+#planhint{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom,0px));z-index:7;display:none;
+  background:#274a63ee;border:1px solid var(--accent);color:var(--fg);border-radius:8px;padding:9px 14px;font-size:13px;line-height:1.6;text-align:center;width:max-content;max-width:88vw;pointer-events:none}
+#planhint.show{display:block}
 #drop{position:fixed;inset:0;display:none;place-items:center;z-index:20;
   background:#101216dd;border:3px dashed var(--accent);font-size:18px}
 #drop.show{display:grid}
@@ -48,6 +51,7 @@ input[type=file]{display:none}
   <span class="chip" id="demoBtn" style="display:none">デモ会場に戻す</span>
 </div>
 <div class="bar" id="bottom">
+  <span class="chip" id="planbtn" style="display:none" title="平面図から客席を選び、その席からの見え方へ移動">図面</span>
   <span class="chip" id="fovmode" title="検証＝Blenderカメラの画角／人間＝長辺60°">視野：検証</span>
   <span class="chip viewbtn" data-v="foh">FOH</span>
   <span class="chip viewbtn" data-v="top">真上</span>
@@ -61,6 +65,7 @@ input[type=file]{display:none}
 </div>
 <div id="hint">ドラッグ=見回し ／ 右ドラッグ・2本指=平行移動 ／ ホイール・ピンチ=ズーム<br>キーボード: W/S=前進後進 A/D=左右移動 ←→=回転 Q/E=高さ R/F=首上げ下げ<br>glb/obj/stlをドロップで読み込み</div>
 <div id="drop">ここにドロップして読み込み</div>
+<div id="planhint"></div>
 <div id="pad">
   <span class="pbtn" data-a="fwd">前進</span>
   <span class="pbtn" data-a="back">後進</span>
@@ -102,9 +107,11 @@ scene.fog=new THREE.Fog(0x101216,70,180);
 
 var camera=new THREE.PerspectiveCamera(50,1,0.05,500);
 var fovMode='verify',verifyHf=null,HUMAN_FOV=60;
+var planOn=false,fpOn=false,seatCfg=null,PLAN_FOV=40;
 function applyFov(){
   var a=camera.aspect||1,D=180/Math.PI;
-  if(fovMode==='human'){
+  if(planOn){camera.fov=PLAN_FOV;}
+  else if(fovMode==='human'){
     camera.fov=(a>=1)?2*Math.atan(Math.tan(HUMAN_FOV/2/D)/a)*D:HUMAN_FOV;
   }else if(verifyHf){
     camera.fov=2*Math.atan(Math.tan(verifyHf/2)/a)*D;
@@ -117,8 +124,8 @@ var controls=(function(el){
   var sph=new THREE.Spherical(30,1.1,0);
   var MINP=0.05, MAXP=Math.PI*0.95;
   function apply(){
-    sph.phi=Math.max(MINP,Math.min(MAXP,sph.phi));
-    sph.radius=Math.max(1.2,Math.min(140,sph.radius));
+    sph.phi=Math.max(planOn?0.0008:MINP,Math.min(MAXP,sph.phi));
+    sph.radius=Math.max(1.2,Math.min(planOn?600:140,sph.radius));
     var o=new THREE.Vector3().setFromSpherical(sph);
     camera.position.copy(tgt).add(o);
     camera.lookAt(tgt);
@@ -136,6 +143,15 @@ var controls=(function(el){
     var up=new THREE.Vector3().setFromMatrixColumn(camera.matrix,1);
     tgt.addScaledVector(right,-dx*scale).addScaledVector(up,dy*scale);
     apply();
+  }
+  function fpRot(dx,dy){
+    var h=el.clientHeight||1,k=camera.fov*Math.PI/180/h;
+    var v=tgt.clone().sub(camera.position),len=v.length()||1;
+    var yaw=Math.atan2(v.x,v.z),pitch=Math.asin(Math.max(-1,Math.min(1,v.y/len)));
+    yaw+=dx*k;pitch=Math.max(-1.35,Math.min(1.35,pitch+dy*k));
+    v.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)).multiplyScalar(len);
+    tgt.copy(camera.position).add(v);
+    sph.setFromVector3(camera.position.clone().sub(tgt));apply();
   }
   function rot(dx,dy){
     var h=el.clientHeight||1;
@@ -161,6 +177,8 @@ var controls=(function(el){
       if(lastMid){pan(mid.x-lastMid.x,mid.y-lastMid.y);}
       lastPinch=dist;lastMid=mid;apply();
     }else if(p.b===2||e.shiftKey){pan(dx,dy);}
+    else if(planOn){pan(dx,dy);}
+    else if(fpOn){fpRot(dx,dy);}
     else{rot(dx,dy);}
   });
   function up(e){delete ptrs[e.pointerId];lastPinch=0;lastMid=null;}
@@ -205,7 +223,8 @@ var controls=(function(el){
   return {
     get target(){return tgt;},
     update:function(){setFromCamera();},
-    forward:forward, turn:turn, lift:lift, tilt:tilt, strafe:strafe
+    forward:forward, turn:turn, lift:lift, tilt:tilt, strafe:strafe,
+    setPlan:function(c,R,theta){tgt.copy(c);sph.radius=R;sph.phi=0.0008;sph.theta=theta;apply();}
   };
 })(renderer.domElement);
 
@@ -226,7 +245,7 @@ var controls=(function(el){
   function tick(ts){
     var dt=Math.min(0.05,(ts-prev)/1000||0.016);prev=ts;
     var any=false;
-    for(var k in held){if(held[k]&&acts[k]){acts[k](dt);any=true;}}
+    for(var k in held){if(held[k]&&acts[k]){if(!planOn)acts[k](dt);any=true;}}
     raf=any?requestAnimationFrame(tick):null;
   }
   function start(k){
@@ -354,6 +373,137 @@ Array.prototype.forEach.call(document.querySelectorAll('.viewbtn'),function(b){
 });
 views.foh();
 
+/* ---- 図面 → 客席タップ → その席からの視点 ---- */
+var SEAT_HF=2*Math.atan(18/24),planSaved=null,planHidden=[],planFog=null,planPick=[],planAway=new THREE.Vector3(0,0,1),hintTimer=null;
+var PLAN_MSG='見たい客席をタップすると、その席からの視点に移動します（「図面」をもう一度押すと元の視点に戻ります）';
+var planPlane=new THREE.Plane(new THREE.Vector3(0,-1,0),20);
+var seatMark=new THREE.Mesh(new THREE.SphereGeometry(0.6,16,12),new THREE.MeshBasicMaterial({color:0xff3b30,depthTest:false,toneMapped:false}));
+seatMark.renderOrder=999;seatMark.visible=false;seatMark.userData.has=false;scene.add(seatMark);
+function planHint(msg,ms){
+  var el=document.getElementById('planhint');
+  if(hintTimer){clearTimeout(hintTimer);hintTimer=null;}
+  if(!msg){el.classList.remove('show');return;}
+  el.textContent=msg;el.classList.add('show');
+  if(ms)hintTimer=setTimeout(function(){hintTimer=null;if(planOn)planHint(PLAN_MSG);else el.classList.remove('show');},ms);
+}
+function stageTarget(){var s=seatCfg.stage;return new THREE.Vector3(s[0],s[2]+(seatCfg.aim_up||0),-s[1]);}
+function framePlan(){
+  var box=new THREE.Box3();
+  planPick.forEach(function(o){box.expandByObject(o);});
+  if(box.isEmpty())box.setFromCenterAndSize(new THREE.Vector3(),new THREE.Vector3(60,1,60));
+  box.max.y=Math.min(box.max.y,planPlane.constant);
+  var c=box.getCenter(new THREE.Vector3()),T=stageTarget();
+  var d=new THREE.Vector2(T.x-c.x,T.z-c.z);
+  if(d.lengthSq()<1e-6)d.set(0,-1);
+  d.normalize();planAway.set(-d.x,0,-d.y);
+  var hu=0,hv=0;
+  [[box.min.x,box.min.z],[box.min.x,box.max.z],[box.max.x,box.min.z],[box.max.x,box.max.z]].forEach(function(p){
+    var x=p[0]-c.x,z=p[1]-c.z;
+    hu=Math.max(hu,Math.abs(-x*d.y+z*d.x));hv=Math.max(hv,Math.abs(x*d.x+z*d.y));
+  });
+  var th=Math.tan(PLAN_FOV*Math.PI/360),a=camera.aspect||1;
+  var R=Math.max(hv/th,hu/(th*a))*1.06+Math.max(0,box.max.y);
+  c.y=0;
+  controls.setPlan(c,R,Math.atan2(-d.x,-d.y));
+}
+function enterPlan(){
+  if(planOn||!seatCfg||!current)return;
+  planSaved={pos:camera.position.clone(),tgt:controls.target.clone(),fp:fpOn};
+  planOn=true;fpOn=false;planHidden=[];planPick=[];
+  var hide=seatCfg.hide||[];
+  current.traverse(function(o){
+    if(!o.name||!o.visible)return;
+    for(var i=0;i<hide.length;i++){if(o.name.indexOf(hide[i])===0){planHidden.push(o);o.visible=false;break;}}
+  });
+  current.traverse(function(o){
+    if(!o.isMesh)return;
+    for(var p=o;p;p=p.parent){if(!p.visible)return;}
+    planPick.push(o);
+  });
+  planFog=scene.fog;scene.fog=null;
+  planPlane.constant=seatCfg.clip||20;
+  renderer.clippingPlanes=[planPlane];
+  camera.near=1;
+  document.getElementById('pad').style.display='none';
+  document.getElementById('hint').style.visibility='hidden';
+  document.getElementById('planbtn').classList.add('on');
+  seatMark.visible=seatMark.userData.has;
+  applyFov();framePlan();planHint(PLAN_MSG);
+}
+function exitPlan(restore){
+  if(!planOn)return;
+  planOn=false;
+  planHidden.forEach(function(o){o.visible=true;});
+  planHidden=[];planPick=[];
+  scene.fog=planFog;planFog=null;
+  renderer.clippingPlanes=[];
+  camera.near=0.05;
+  document.getElementById('pad').style.display='';
+  document.getElementById('hint').style.visibility='';
+  document.getElementById('planbtn').classList.remove('on');
+  seatMark.visible=false;
+  planHint(null);
+  if(restore&&planSaved){camera.position.copy(planSaved.pos);controls.target.copy(planSaved.tgt);fpOn=planSaved.fp;}
+  planSaved=null;
+  applyFov();controls.update();
+}
+function seatJump(P){
+  var down=new THREE.Raycaster(new THREE.Vector3(P.x,P.y+0.05,P.z),new THREE.Vector3(0,-1,0),0,1.25);
+  var hs=down.intersectObjects(planPick,false),floorY=P.y;
+  for(var i=0;i<hs.length;i++){
+    var h=hs[i],dd=P.y-h.point.y;
+    if(dd<0.15||dd>1.1||!h.face||h.object.isInstancedMesh)continue;
+    var n=h.face.normal.clone().transformDirection(h.object.matrixWorld);
+    if(n.y>0.7)floorY=Math.min(floorY,h.point.y);
+  }
+  var eye=new THREE.Vector3(P.x,floorY+(seatCfg.eye||1.2),P.z),T=stageTarget();
+  var dir=T.clone().sub(eye);
+  if(Math.hypot(dir.x,dir.z)<2)dir.copy(planAway);
+  dir.normalize();
+  exitPlan(false);
+  camera.position.copy(eye);
+  controls.target.copy(eye).addScaledVector(dir,12);
+  verifyHf=SEAT_HF;fpOn=true;
+  applyFov();controls.update();
+  seatMark.position.copy(eye);seatMark.userData.has=true;
+  planHint('この席からの視点です（ドラッグで見回し／「図面」で席を選び直し）',4500);
+}
+var planRay=new THREE.Raycaster();
+function planPickAt(cx,cy){
+  if(!planOn)return false;
+  var rc=renderer.domElement.getBoundingClientRect();
+  planRay.setFromCamera(new THREE.Vector2((cx-rc.left)/rc.width*2-1,-((cy-rc.top)/rc.height*2-1)),camera);
+  var hs=planRay.intersectObjects(planPick,false),clip=planPlane.constant;
+  for(var i=0;i<hs.length;i++){
+    if(hs[i].point.y<=clip){seatJump(hs[i].point.clone());return true;}
+  }
+  planHint('そこには移動できません。客席をタップしてください',2500);
+  return false;
+}
+(function(el){
+  var down={};
+  el.addEventListener('pointerdown',function(e){
+    var multi=Object.keys(down).length>0;
+    down[e.pointerId]={x:e.clientX,y:e.clientY,t:performance.now(),multi:multi};
+    if(multi)for(var k in down)down[k].multi=true;
+  });
+  function end(e,ok){
+    var d=down[e.pointerId];delete down[e.pointerId];
+    if(!ok||!d||d.multi||!planOn)return;
+    if(e.button&&e.button!==0)return;
+    if(Math.hypot(e.clientX-d.x,e.clientY-d.y)>8||performance.now()-d.t>700)return;
+    planPickAt(e.clientX,e.clientY);
+  }
+  el.addEventListener('pointerup',function(e){end(e,true);});
+  el.addEventListener('pointercancel',function(e){end(e,false);});
+})(renderer.domElement);
+document.getElementById('planbtn').addEventListener('click',function(){if(planOn)exitPlan(true);else enterPlan();});
+document.getElementById('bottom').addEventListener('click',function(e){
+  var b=e.target;
+  if(b&&b.classList&&b.classList.contains('viewbtn')){exitPlan(false);fpOn=false;}
+},true);
+window.addEventListener('keydown',function(e){if(e.key==='Escape'&&planOn)exitPlan(true);});
+
 document.getElementById('fovmode').addEventListener('click',function(){
   fovMode=(fovMode==='human')?'verify':'human';
   this.classList.toggle('on',fovMode==='human');
@@ -378,6 +528,7 @@ document.getElementById('fs').addEventListener('click',function(){
 var loaded=null;
 function showDemo(){
   if(loaded){scene.remove(loaded);loaded=null;}
+  exitPlan(false);fpOn=false;seatCfg=null;document.getElementById('planbtn').style.display='none';
   demo.visible=true;grid.visible=true;current=demo;
   document.getElementById('grid').classList.add('on');
   setMeta('デモ会場 · '+countTris(demo).toLocaleString()+' tris');
@@ -452,6 +603,7 @@ function addLoaded(obj,name){
     var c=b.getCenter(new THREE.Vector3());
     obj.position.x-=c.x;obj.position.z-=c.z;
   }
+  exitPlan(false);fpOn=false;seatCfg=null;document.getElementById('planbtn').style.display='none';
   loaded=obj;current=obj;scene.add(obj);
   setMeta(name+' · '+countTris(obj).toLocaleString()+' tris');
   frameObject(obj);
@@ -546,6 +698,8 @@ function applyBlenderScene(root,x){
     });
   });
   blenderCams=x.cameras||null;
+  seatCfg=(x.seatview&&x.seatview.stage)?x.seatview:null;
+  document.getElementById('planbtn').style.display=seatCfg?'':'none';
   var order=['07_PERFORMERS_OVERVIEW','03_STAGE_FRONT','02_ARENA_eye_level','01_INTERIOR_photo_reference','05_PLAN'];
   var btns=document.querySelectorAll('.viewbtn');
   var labels=['出演者','正面','アリーナ','全景','平面'];
@@ -577,6 +731,7 @@ function resize(){
   var w=app.clientWidth,h=app.clientHeight;
   renderer.setSize(w,h,true);
   camera.aspect=w/h;applyFov();
+  if(planOn)framePlan();
 }
 window.addEventListener('resize',resize);resize();
 var clock=new THREE.Clock();
@@ -589,7 +744,7 @@ var clock=new THREE.Clock();
   });
   renderer.render(scene,camera);
 })();
-window.DBG={scene:scene,camera:camera,controls:controls,renderer:renderer,
+window.DBG={plan:{enter:enterPlan,exit:exitPlan,pickAt:planPickAt,state:function(){return {planOn:planOn,fpOn:fpOn,cfg:!!seatCfg,hidden:planHidden.length,pick:planPick.length};}},scene:scene,camera:camera,controls:controls,renderer:renderer,
   getLoaded:function(){return loaded;}};
 })();
 </script>
