@@ -14,13 +14,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           mkdir site
-          cp index.html model.meta.json scene_extra.json site/
-          cd site
-          curl -fL "https://drive.usercontent.google.com/download?id=1P8bFyF0xqFVgVIAqbKIqCgElV4qb0OxH&export=download&confirm=t" -o model-aef34958.p0.wasm
-          curl -fL "https://drive.usercontent.google.com/download?id=1-qmfcqOODJVlrms_JNYnWx81uwBoHSlg&export=download&confirm=t" -o model-aef34958.p1.wasm
-          curl -fL "https://drive.usercontent.google.com/download?id=1CVvcgO5tHbR_VVQLQ7BPeT30hJD-jSm5&export=download&confirm=t" -o model-aef34958.p2.wasm
-          touch .nojekyll
-          ls -la
+          cp index.html model.meta.json scene_extra.json model-*.wasm site/
+          touch site/.nojekyll
+          ls -la site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
